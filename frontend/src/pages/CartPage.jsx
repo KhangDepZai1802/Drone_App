@@ -228,17 +228,7 @@ const CartPage = () => {
               <div>
                 <label className="block text-sm font-medium mb-2">Phương thức thanh toán</label>
                 <div className="space-y-2">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input 
-                      type="radio" 
-                      name="payment" 
-                      value="cod"
-                      checked={formData.payment_method === 'cod'}
-                      onChange={(e) => setFormData({...formData, payment_method: e.target.value})}
-                      className="text-rose-500"
-                    />
-                    <span>Tiền mặt (COD)</span>
-                  </label>
+
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input 
                       type="radio" 

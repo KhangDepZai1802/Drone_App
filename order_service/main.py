@@ -12,18 +12,25 @@ import time
 import httpx
 import math
 
-# Configuration
+# ==========================================
+# CONFIGURATION
+# ==========================================
 DATABASE_URL = os.getenv("DATABASE_URL")
 USER_SERVICE_URL = os.getenv("USER_SERVICE_URL", "http://user_service:8000")
 PRODUCT_SERVICE_URL = os.getenv("PRODUCT_SERVICE_URL", "http://product_service:8000")
 PAYMENT_SERVICE_URL = os.getenv("PAYMENT_SERVICE_URL", "http://payment_service:8000")
+TRACKING_SERVICE_URL = os.getenv("TRACKING_SERVICE_URL", "http://tracking_service:8000")
 
-# Database setup
-engine = create_engine(DATABASE_URL, echo=True)
+# ==========================================
+# DATABASE SETUP
+# ==========================================
+engine = create_engine(DATABASE_URL, echo=False)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
-# Enums
+# ==========================================
+# ENUMS
+# ==========================================
 class OrderStatus(str, enum.Enum):
     WAITING_CONFIRMATION = "waiting_confirmation"
     CONFIRMED = "confirmed"
@@ -40,11 +47,12 @@ class DroneStatus(str, enum.Enum):
     MAINTENANCE = "maintenance"
     CHARGING = "charging"
 
-# ============================================
+# ==========================================
 # DATABASE MODELS
-# ============================================
+# ==========================================
 class Order(Base):
     __tablename__ = "orders"
+    
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, nullable=False, index=True)
     restaurant_id = Column(Integer, nullable=False, index=True)
@@ -60,13 +68,13 @@ class Order(Base):
     drone_id = Column(Integer, nullable=True)
     estimated_delivery_time = Column(Integer, default=30)
     rejection_reason = Column(Text, nullable=True)
-    # Keep a human-friendly status history in a separate table (linked by order_id)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 class OrderItem(Base):
     __tablename__ = "order_items"
+    
     id = Column(Integer, primary_key=True, index=True)
     order_id = Column(Integer, nullable=False, index=True)
     product_id = Column(Integer, nullable=False)
@@ -75,9 +83,9 @@ class OrderItem(Base):
     price = Column(Float, nullable=False)
     weight = Column(Float, default=0.5)
 
-
 class OrderStatusHistory(Base):
     __tablename__ = "order_status_history"
+    
     id = Column(Integer, primary_key=True, index=True)
     order_id = Column(Integer, nullable=False, index=True)
     status = Column(String(50), nullable=False)
@@ -88,6 +96,7 @@ class OrderStatusHistory(Base):
 
 class Drone(Base):
     __tablename__ = "drones"
+    
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
     model = Column(String(100))
@@ -99,9 +108,9 @@ class Drone(Base):
     current_lng = Column(Float, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-# ============================================
+# ==========================================
 # PYDANTIC MODELS
-# ============================================
+# ==========================================
 class OrderItemCreate(BaseModel):
     product_id: int
     product_name: str
@@ -115,7 +124,6 @@ class OrderItemResponse(OrderItemCreate):
     class Config:
         from_attributes = True
 
-
 class OrderStatusHistoryResponse(BaseModel):
     id: int
     order_id: int
@@ -124,7 +132,6 @@ class OrderStatusHistoryResponse(BaseModel):
     role: Optional[str]
     note: Optional[str]
     changed_at: datetime
-
     class Config:
         from_attributes = True
 
@@ -136,7 +143,6 @@ class OrderCreate(BaseModel):
     notes: Optional[str] = None
     items: List[OrderItemCreate]
 
-
 class CheckoutItem(BaseModel):
     restaurant_id: int
     product_id: int
@@ -144,7 +150,6 @@ class CheckoutItem(BaseModel):
     quantity: int
     price: float
     weight: Optional[float] = 0.5
-
 
 class CheckoutRequest(BaseModel):
     items: List[CheckoutItem]
@@ -164,6 +169,8 @@ class OrderResponse(BaseModel):
     delivery_address: str
     delivery_lat: Optional[float]
     delivery_lng: Optional[float]
+    restaurant_lat: Optional[float]
+    restaurant_lng: Optional[float]
     distance_km: Optional[float]
     drone_id: Optional[int]
     estimated_delivery_time: Optional[int]
@@ -202,17 +209,16 @@ class DroneResponse(BaseModel):
     class Config:
         from_attributes = True
 
-# ============================================
+# ==========================================
 # APP SETUP
-# ============================================
+# ==========================================
 app = FastAPI(title="Order Service", version="2.0.0")
 
-# Cho phép chính xác địa chỉ Frontend
 origins = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
-    "http://localhost:8003",  
-    "http://127.0.0.1:8003",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
 ]
 
 app.add_middleware(
@@ -230,6 +236,9 @@ def get_db():
     finally:
         db.close()
 
+# ==========================================
+# STARTUP
+# ==========================================
 @app.on_event("startup")
 async def startup_event():
     max_retries = 30
@@ -237,33 +246,46 @@ async def startup_event():
     while retry_count < max_retries:
         try:
             Base.metadata.create_all(bind=engine)
-            print("✓ Database tables created successfully")
+            print("✅ Order Service - Database tables created")
             
             # Create sample drones
             db = SessionLocal()
             if db.query(Drone).count() == 0:
                 sample_drones = [
-                    Drone(name="Drone Alpha", model="DX-100", status=DroneStatus.IDLE, 
-                          battery_level=100.0, max_payload=5.0, max_distance_km=15.0,
-                          current_lat=10.762622, current_lng=106.660172),
-                    Drone(name="Drone Beta", model="DX-200", status=DroneStatus.IDLE, 
-                          battery_level=95.0, max_payload=7.0, max_distance_km=20.0,
-                          current_lat=10.762622, current_lng=106.660172),
+                    Drone(
+                        name="Drone Alpha", 
+                        model="DX-100", 
+                        status=DroneStatus.IDLE,
+                        battery_level=100.0, 
+                        max_payload=5.0, 
+                        max_distance_km=15.0,
+                        current_lat=10.762622, 
+                        current_lng=106.660172
+                    ),
+                    Drone(
+                        name="Drone Beta", 
+                        model="DX-200", 
+                        status=DroneStatus.IDLE,
+                        battery_level=95.0, 
+                        max_payload=7.0, 
+                        max_distance_km=20.0,
+                        current_lat=10.762622, 
+                        current_lng=106.660172
+                    ),
                 ]
                 db.add_all(sample_drones)
                 db.commit()
-                print("✓ Sample drones created")
+                print("✅ Sample drones created")
             db.close()
             break
         except Exception as e:
             retry_count += 1
-            print(f"Database connection failed: {e}")
+            print(f"❌ Database connection failed (attempt {retry_count}/{max_retries}): {e}")
             time.sleep(2)
 
-# ============================================
+# ==========================================
 # HELPER FUNCTIONS
-# ============================================
-
+# ==========================================
 async def verify_token(token: str):
     async with httpx.AsyncClient() as client:
         try:
@@ -286,7 +308,8 @@ async def get_current_user(authorization: str = Header(None)):
     return user_data
 
 def calculate_distance(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
-    R = 6371 
+    """Calculate distance in kilometers using Haversine formula"""
+    R = 6371  # Earth radius in km
     lat1_rad, lat2_rad = math.radians(lat1), math.radians(lat2)
     delta_lat, delta_lng = math.radians(lat2 - lat1), math.radians(lng2 - lng1)
     a = math.sin(delta_lat/2)**2 + math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(delta_lng/2)**2
@@ -294,18 +317,18 @@ def calculate_distance(lat1: float, lng1: float, lat2: float, lng2: float) -> fl
     return R * c
 
 async def check_and_decrease_stock(product_id: int, quantity: int) -> bool:
-    """[QUAN TRỌNG] Gọi Product Service để trừ tồn kho"""
+    """Call Product Service to decrease stock"""
     async with httpx.AsyncClient() as client:
         try:
-            # 1. Check availability
+            # Check availability
             res = await client.get(f"{PRODUCT_SERVICE_URL}/products/{product_id}", timeout=5.0)
-            if res.status_code != 200: return False
+            if res.status_code != 200:
+                return False
             product = res.json()
-            if not product['is_available'] or product['stock_quantity'] < quantity:
+            if not product.get('is_available') or product.get('stock_quantity', 0) < quantity:
                 return False
             
-            # 2. Decrease stock
-            # (Trong thực tế nên dùng distributed transaction hoặc saga, nhưng ở đây gọi trực tiếp cho đơn giản)
+            # Decrease stock
             res_decrease = await client.post(
                 f"{PRODUCT_SERVICE_URL}/products/{product_id}/decrease-stock",
                 params={"quantity": quantity},
@@ -313,10 +336,11 @@ async def check_and_decrease_stock(product_id: int, quantity: int) -> bool:
             )
             return res_decrease.status_code == 200
         except Exception as e:
-            print(f"Error checking stock: {e}")
+            print(f"❌ Error checking stock: {e}")
             return False
 
 def find_suitable_drone(db: Session, weight: float, distance: float, restaurant_lat: float, restaurant_lng: float) -> Optional[Drone]:
+    """Find best available drone for delivery"""
     drones = db.query(Drone).filter(
         Drone.status == DroneStatus.IDLE,
         Drone.battery_level >= 20,
@@ -324,8 +348,10 @@ def find_suitable_drone(db: Session, weight: float, distance: float, restaurant_
         Drone.max_distance_km >= distance
     ).order_by(Drone.battery_level.desc()).all()
     
-    if not drones: return None
+    if not drones:
+        return None
     
+    # Find closest drone
     best_drone = None
     min_dist = float('inf')
     for drone in drones:
@@ -334,18 +360,54 @@ def find_suitable_drone(db: Session, weight: float, distance: float, restaurant_
             if d < min_dist:
                 min_dist = d
                 best_drone = drone
+    
     return best_drone or drones[0]
 
-# ============================================
-# ROUTES
-# ============================================
+def add_order_history(db: Session, order_id: int, status: str, user_id: int, role: str, note: str = ''):
+    """Add status change to history"""
+    try:
+        history = OrderStatusHistory(
+            order_id=order_id,
+            status=status,
+            changed_by=user_id,
+            role=role,
+            note=note,
+            changed_at=datetime.utcnow()
+        )
+        db.add(history)
+        db.commit()
+    except Exception as e:
+        print(f"⚠️ Warning: could not write order history: {e}")
 
+async def start_drone_tracking(order_id: int):
+    """Call Tracking Service to start drone simulation"""
+    try:
+        async with httpx.AsyncClient() as client:
+            await client.post(
+                f"{TRACKING_SERVICE_URL}/start-tracking/{order_id}",
+                timeout=5.0
+            )
+            print(f"✅ Started tracking for order #{order_id}")
+    except Exception as e:
+        print(f"⚠️ Could not start tracking: {e}")
+
+# ==========================================
+# ROUTES - BASIC
+# ==========================================
 @app.get("/")
 async def root():
-    return {"service": "Order Service", "status": "running"}
+    return {"service": "Order Service", "status": "running", "version": "2.0.0"}
 
+# ==========================================
+# ROUTES - ORDER CRUD
+# ==========================================
 @app.post("/orders", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
-async def create_order(order: OrderCreate, authorization: str = Header(None), db: Session = Depends(get_db)):
+async def create_order(
+    order: OrderCreate, 
+    authorization: str = Header(None), 
+    db: Session = Depends(get_db)
+):
+    """Create new order (single restaurant)"""
     user = await get_current_user(authorization)
     if user["role"] != "customer":
         raise HTTPException(403, "Only customers can place orders")
@@ -368,7 +430,6 @@ async def create_order(order: OrderCreate, authorization: str = Header(None), db
         except:
             restaurant = {}
             
-    # Mặc định lấy HCM nếu lỗi
     r_lat = restaurant.get("latitude", 10.762622) 
     r_lng = restaurant.get("longitude", 106.660172)
     
@@ -399,6 +460,7 @@ async def create_order(order: OrderCreate, authorization: str = Header(None), db
     db.commit()
     db.refresh(db_order)
     
+    # 6. Add Items
     for item in order.items:
         db_item = OrderItem(
             order_id=db_order.id,
@@ -411,95 +473,81 @@ async def create_order(order: OrderCreate, authorization: str = Header(None), db
         db.add(db_item)
     db.commit()
     
-    # Create initial history entry
-    try:
-        history = OrderStatusHistory(
-            order_id=db_order.id,
-            status=OrderStatus.WAITING_CONFIRMATION.value,
-            changed_by=user['user_id'],
-            role=user['role'],
-            note='Order created',
-            changed_at=datetime.utcnow()
-        )
-        db.add(history)
-        db.commit()
-    except Exception as e:
-        print('Warning: could not write order history:', e)
-
-    # Return full response
+    # 7. Add History
+    add_order_history(db, db_order.id, OrderStatus.WAITING_CONFIRMATION.value, 
+                      user['user_id'], user['role'], 'Order created')
+    
+    # 8. Build Response
     items = db.query(OrderItem).filter(OrderItem.order_id == db_order.id).all()
+    history = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == db_order.id).order_by(OrderStatusHistory.changed_at).all()
+    
     response = OrderResponse.from_orm(db_order)
     response.items = [OrderItemResponse.from_orm(item) for item in items]
-    try:
-        rows = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == db_order.id).order_by(OrderStatusHistory.changed_at).all()
-        response.history = [OrderStatusHistoryResponse.from_orm(r) for r in rows]
-    except Exception:
-        response.history = []
+    response.history = [OrderStatusHistoryResponse.from_orm(h) for h in history]
+    
+    print(f"✅ Order #{db_order.id} created by user #{user['user_id']}")
     return response
 
-
 @app.post("/orders/checkout", status_code=status.HTTP_201_CREATED)
-async def checkout_order(checkout: CheckoutRequest, authorization: str = Header(None), db: Session = Depends(get_db)):
-    """Create multiple orders from a single checkout (split per restaurant).
-    The endpoint groups items by restaurant_id and creates one Order per restaurant.
-    If `payment_method` is provided and not 'cod', this endpoint attempts to create a payment for each order
-    by calling the Payment Service using the caller's Authorization header.
-    Returns: { orders: [OrderResponse], payments: [{order_id, status, payment_id?, error?}] }
-    """
+async def checkout_order(
+    checkout: CheckoutRequest, 
+    authorization: str = Header(None), 
+    db: Session = Depends(get_db)
+):
+    """Checkout (split by restaurant if needed)"""
     user = await get_current_user(authorization)
     if user['role'] != 'customer':
         raise HTTPException(403, 'Only customers can checkout')
 
-    items = checkout.items or []
-    if not items:
+    if not checkout.items:
         raise HTTPException(400, 'No items in checkout')
 
-    # Pre-check availability for all products to avoid partial decreases
+    # Pre-check all products
     async with httpx.AsyncClient() as client:
-        for it in items:
+        for it in checkout.items:
             try:
                 res = await client.get(f"{PRODUCT_SERVICE_URL}/products/{it.product_id}", timeout=5.0)
                 if res.status_code != 200:
                     raise HTTPException(400, f'Product {it.product_id} unavailable')
                 prod = res.json()
                 if not prod.get('is_available') or prod.get('stock_quantity', 0) < it.quantity:
-                    raise HTTPException(400, f"Product '{it.product_name}' is out of stock or unavailable")
+                    raise HTTPException(400, f"Product '{it.product_name}' is out of stock")
             except HTTPException:
                 raise
             except Exception as e:
                 raise HTTPException(503, f'Product service unavailable: {e}')
 
-    # Group items by restaurant
+    # Group by restaurant
     groups = {}
-    for it in items:
+    for it in checkout.items:
         groups.setdefault(it.restaurant_id, []).append(it)
 
     created_orders = []
     payment_results = []
 
-    # Process each group as a separate order
+    # Process each restaurant
     async with httpx.AsyncClient() as client:
         for restaurant_id, items_group in groups.items():
-            # Build order totals
             total = sum(i.price * i.quantity for i in items_group)
             total_weight = sum(i.weight * i.quantity for i in items_group)
 
-            # Fetch restaurant location (best-effort)
+            # Get restaurant location
             try:
                 rres = await client.get(f"{USER_SERVICE_URL}/restaurants/{restaurant_id}", timeout=5.0)
                 restaurant = rres.json() if rres.status_code == 200 else {}
-            except Exception:
+            except:
                 restaurant = {}
 
             r_lat = restaurant.get('latitude', 10.762622)
             r_lng = restaurant.get('longitude', 106.660172)
+            
             dist_km = 0
             if checkout.delivery_lat and checkout.delivery_lng:
                 dist_km = calculate_distance(r_lat, r_lng, checkout.delivery_lat, checkout.delivery_lng)
                 if dist_km > 30:
-                    raise HTTPException(400, 'Delivery distance exceeds 30km limit for one of the restaurants')
+                    raise HTTPException(400, f'Delivery distance exceeds 30km for restaurant #{restaurant_id}')
 
-            # Create Order DB row
+            # Create Order
             db_order = Order(
                 user_id=user['user_id'],
                 restaurant_id=restaurant_id,
@@ -519,13 +567,15 @@ async def checkout_order(checkout: CheckoutRequest, authorization: str = Header(
             db.commit()
             db.refresh(db_order)
 
-            # Add items and decrease stock
+            # Add Items & Decrease Stock
             for it in items_group:
-                # decrease stock (call product service)
                 try:
-                    await client.post(f"{PRODUCT_SERVICE_URL}/products/{it.product_id}/decrease-stock", params={'quantity': it.quantity}, timeout=5.0)
-                except Exception:
-                    # if decrease fails, continue but warn (in production would revert)
+                    await client.post(
+                        f"{PRODUCT_SERVICE_URL}/products/{it.product_id}/decrease-stock", 
+                        params={'quantity': it.quantity}, 
+                        timeout=5.0
+                    )
+                except:
                     raise HTTPException(400, f'Failed to decrease stock for product {it.product_id}')
 
                 db_item = OrderItem(
@@ -539,139 +589,63 @@ async def checkout_order(checkout: CheckoutRequest, authorization: str = Header(
                 db.add(db_item)
             db.commit()
 
-            # initial history entry
-            try:
-                history = OrderStatusHistory(
-                    order_id=db_order.id,
-                    status=OrderStatus.WAITING_CONFIRMATION.value,
-                    changed_by=user['user_id'],
-                    role=user['role'],
-                    note='Order created (split checkout)',
-                    changed_at=datetime.utcnow()
-                )
-                db.add(history)
-                db.commit()
-            except Exception:
-                print('Warning: could not write order history during checkout')
+            # Add History
+            add_order_history(db, db_order.id, OrderStatus.WAITING_CONFIRMATION.value,
+                            user['user_id'], user['role'], 'Order created (checkout)')
 
-            # Prepare response shape
+            # Build Response
             items_db = db.query(OrderItem).filter(OrderItem.order_id == db_order.id).all()
+            history = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == db_order.id).order_by(OrderStatusHistory.changed_at).all()
+            
             resp = OrderResponse.from_orm(db_order)
             resp.items = [OrderItemResponse.from_orm(i) for i in items_db]
-            try:
-                rows = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == db_order.id).order_by(OrderStatusHistory.changed_at).all()
-                resp.history = [OrderStatusHistoryResponse.from_orm(r) for r in rows]
-            except Exception:
-                resp.history = []
-
+            resp.history = [OrderStatusHistoryResponse.from_orm(h) for h in history]
             created_orders.append(resp)
 
-            # If payment required, create payment record via Payment Service
+            # Process Payment
             if checkout.payment_method and checkout.payment_method != 'cod':
                 try:
                     pay_res = await client.post(
                         f"{PAYMENT_SERVICE_URL}/payments",
-                        json={'order_id': db_order.id, 'amount': db_order.total_amount, 'payment_method': checkout.payment_method},
+                        json={
+                            'order_id': db_order.id, 
+                            'amount': db_order.total_amount, 
+                            'payment_method': checkout.payment_method
+                        },
                         headers={'Authorization': authorization},
                         timeout=10.0
                     )
                     if pay_res.status_code in (200, 201):
-                        payment_results.append({'order_id': db_order.id, 'status': 'created', 'payment': pay_res.json()})
+                        payment_results.append({
+                            'order_id': db_order.id, 
+                            'status': 'created', 
+                            'payment': pay_res.json()
+                        })
                     else:
-                        payment_results.append({'order_id': db_order.id, 'status': 'error', 'error': pay_res.text})
+                        payment_results.append({
+                            'order_id': db_order.id, 
+                            'status': 'error', 
+                            'error': pay_res.text
+                        })
                 except Exception as e:
-                    payment_results.append({'order_id': db_order.id, 'status': 'error', 'error': str(e)})
+                    payment_results.append({
+                        'order_id': db_order.id, 
+                        'status': 'error', 
+                        'error': str(e)
+                    })
 
+    print(f"✅ Checkout complete: {len(created_orders)} orders created")
     return {'orders': created_orders, 'payments': payment_results}
-
-@app.post("/orders/{order_id}/accept", response_model=OrderResponse)
-async def accept_order(order_id: int, authorization: str = Header(None), db: Session = Depends(get_db)):
-    user = await get_current_user(authorization)
-    order = db.query(Order).filter(Order.id == order_id).first()
-    
-    if not order: raise HTTPException(404, "Order not found")
-    if user["role"] == "restaurant" and order.restaurant_id != user["user_id"]:
-        raise HTTPException(403, "Permission denied")
-    
-    order.status = OrderStatus.CONFIRMED
-    order.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(order)
-
-    # Create a history entry for the restaurant acceptance
-    try:
-        history = OrderStatusHistory(
-            order_id=order.id,
-            status=OrderStatus.CONFIRMED.value,
-            changed_by=user['user_id'],
-            role=user['role'],
-            note='Restaurant accepted order',
-            changed_at=datetime.utcnow()
-        )
-        db.add(history)
-        db.commit()
-    except Exception as e:
-        print('Warning: could not write order history on accept:', e)
-    # Build full response
-    items = db.query(OrderItem).filter(OrderItem.order_id == order.id).all()
-    res = OrderResponse.from_orm(order)
-    res.items = [OrderItemResponse.from_orm(item) for item in items]
-    try:
-        rows = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order.id).order_by(OrderStatusHistory.changed_at).all()
-        res.history = [OrderStatusHistoryResponse.from_orm(r) for r in rows]
-    except Exception:
-        res.history = []
-    return res
-
-@app.post("/orders/{order_id}/reject", response_model=OrderResponse)
-async def reject_order(order_id: int, reject_data: OrderReject, authorization: str = Header(None), db: Session = Depends(get_db)):
-    user = await get_current_user(authorization)
-    order = db.query(Order).filter(Order.id == order_id).first()
-    
-    if not order: raise HTTPException(404, "Order not found")
-    if user["role"] == "restaurant" and order.restaurant_id != user["user_id"]:
-        raise HTTPException(403, "Permission denied")
-
-    order.status = OrderStatus.REJECTED
-    order.rejection_reason = reject_data.reason
-    order.updated_at = datetime.utcnow()
-    db.commit()
-    # add history entry
-    try:
-        history = OrderStatusHistory(
-            order_id=order.id,
-            status=order.status.value,
-            changed_by=user['user_id'],
-            role=user['role'],
-            note=f'Reason: {reject_data.reason}',
-            changed_at=datetime.utcnow()
-        )
-        db.add(history)
-        db.commit()
-    except Exception as e:
-        print('Warning: could not write reject history:', e)
-    
-    # [TODO] Logic hoàn tồn kho (tăng lại số lượng) nên được thêm vào đây
-    # Gọi API: POST /products/{id}/increase-stock (nếu có)
-    
-    # Build full response
-    items = db.query(OrderItem).filter(OrderItem.order_id == order.id).all()
-    res = OrderResponse.from_orm(order)
-    res.items = [OrderItemResponse.from_orm(item) for item in items]
-    try:
-        rows = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order.id).order_by(OrderStatusHistory.changed_at).all()
-        res.history = [OrderStatusHistoryResponse.from_orm(r) for r in rows]
-    except Exception:
-        res.history = []
-    return res
 
 @app.get("/orders", response_model=List[OrderResponse])
 async def list_orders(
-    skip: int = 0, limit: int = 100, 
-    authorization: str = Header(None), 
-    status: Optional[OrderStatus] = None, 
+    skip: int = 0, 
+    limit: int = 100,
+    authorization: str = Header(None),
+    status: Optional[OrderStatus] = None,
     db: Session = Depends(get_db)
 ):
+    """List orders (filtered by role)"""
     user = await get_current_user(authorization)
     query = db.query(Order)
     
@@ -679,180 +653,278 @@ async def list_orders(
         query = query.filter(Order.user_id == user["user_id"])
     elif user["role"] == "restaurant":
         query = query.filter(Order.restaurant_id == user["user_id"])
-        
+    
     if status:
         query = query.filter(Order.status == status)
-        
+    
     orders = query.order_by(Order.id.desc()).offset(skip).limit(limit).all()
     
-    # Populate items
+    # Build responses
     result = []
     for order in orders:
         items = db.query(OrderItem).filter(OrderItem.order_id == order.id).all()
+        history = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order.id).order_by(OrderStatusHistory.changed_at).all()
+        
         res = OrderResponse.from_orm(order)
         res.items = [OrderItemResponse.from_orm(item) for item in items]
-        # attach history
-        try:
-            rows = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order.id).order_by(OrderStatusHistory.changed_at).all()
-            res.history = [OrderStatusHistoryResponse.from_orm(r) for r in rows]
-        except Exception:
-            res.history = []
+        res.history = [OrderStatusHistoryResponse.from_orm(h) for h in history]
         result.append(res)
+    
     return result
 
 @app.get("/orders/{order_id}", response_model=OrderResponse)
 async def get_order(order_id: int, db: Session = Depends(get_db)):
+    """Get single order with full details"""
     order = db.query(Order).filter(Order.id == order_id).first()
-    if not order: raise HTTPException(404, "Order not found")
+    if not order:
+        raise HTTPException(404, "Order not found")
     
     items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+    history = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order_id).order_by(OrderStatusHistory.changed_at).all()
+    
     res = OrderResponse.from_orm(order)
     res.items = [OrderItemResponse.from_orm(item) for item in items]
-    try:
-        rows = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order_id).order_by(OrderStatusHistory.changed_at).all()
-        res.history = [OrderStatusHistoryResponse.from_orm(r) for r in rows]
-    except Exception:
-        res.history = []
-    try:
-        rows = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order_id).order_by(OrderStatusHistory.changed_at).all()
-        res.history = [OrderStatusHistoryResponse.from_orm(r) for r in rows]
-    except Exception:
-        res.history = []
+    res.history = [OrderStatusHistoryResponse.from_orm(h) for h in history]
+    
+    return res
+
+# ==========================================
+# ROUTES - ORDER STATUS MANAGEMENT
+# ==========================================
+@app.post("/orders/{order_id}/accept", response_model=OrderResponse)
+async def accept_order(
+    order_id: int, 
+    authorization: str = Header(None), 
+    db: Session = Depends(get_db)
+):
+    """Restaurant accepts order"""
+    user = await get_current_user(authorization)
+    order = db.query(Order).filter(Order.id == order_id).first()
+    
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if user["role"] == "restaurant" and order.restaurant_id != user["user_id"]:
+        raise HTTPException(403, "Permission denied")
+    
+    order.status = OrderStatus.CONFIRMED
+    order.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(order)
+    
+    add_order_history(db, order.id, OrderStatus.CONFIRMED.value,
+                     user['user_id'], user['role'], 'Restaurant accepted order')
+    
+    # Build response
+    items = db.query(OrderItem).filter(OrderItem.order_id == order.id).all()
+    history = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order.id).order_by(OrderStatusHistory.changed_at).all()
+    
+    res = OrderResponse.from_orm(order)
+    res.items = [OrderItemResponse.from_orm(item) for item in items]
+    res.history = [OrderStatusHistoryResponse.from_orm(h) for h in history]
+    
+    print(f"✅ Order #{order_id} accepted by restaurant #{user['user_id']}")
+    return res
+
+@app.post("/orders/{order_id}/reject", response_model=OrderResponse)
+async def reject_order(
+    order_id: int, 
+    reject_data: OrderReject,
+    authorization: str = Header(None), 
+    db: Session = Depends(get_db)
+):
+    """Restaurant rejects order"""
+    user = await get_current_user(authorization)
+    order = db.query(Order).filter(Order.id == order_id).first()
+    
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if user["role"] == "restaurant" and order.restaurant_id != user["user_id"]:
+        raise HTTPException(403, "Permission denied")
+    
+    order.status = OrderStatus.REJECTED
+    order.rejection_reason = reject_data.reason
+    order.updated_at = datetime.utcnow()
+    db.commit()
+    
+    add_order_history(db, order.id, OrderStatus.REJECTED.value,
+                     user['user_id'], user['role'], f'Rejected: {reject_data.reason}')
+    
+    # TODO: Restore stock here
+    
+    # Build response
+    items = db.query(OrderItem).filter(OrderItem.order_id == order.id).all()
+    history = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order.id).order_by(OrderStatusHistory.changed_at).all()
+    
+    res = OrderResponse.from_orm(order)
+    res.items = [OrderItemResponse.from_orm(item) for item in items]
+    res.history = [OrderStatusHistoryResponse.from_orm(h) for h in history]
+    
+    print(f"❌ Order #{order_id} rejected: {reject_data.reason}")
     return res
 
 @app.put("/orders/{order_id}/status", response_model=OrderResponse)
 async def update_order_status(
-    order_id: int, 
-    status_update: OrderStatusUpdate, 
+    order_id: int,
+    status_update: OrderStatusUpdate,
     authorization: str = Header(None),
     db: Session = Depends(get_db)
 ):
+    """Update order status (with drone assignment logic)"""
     user = await get_current_user(authorization)
     order = db.query(Order).filter(Order.id == order_id).first()
-    if not order: raise HTTPException(404, "Order not found")
+    
+    if not order:
+        raise HTTPException(404, "Order not found")
     
     new_status = status_update.status
-
+    
     # Permission checks
     if user['role'] == 'customer':
         if order.user_id != user['user_id']:
             raise HTTPException(403, 'Permission denied')
         if new_status != OrderStatus.CANCELLED:
-            raise HTTPException(403, 'Customers can only cancel their own orders')
+            raise HTTPException(403, 'Customers can only cancel')
         if order.status not in [OrderStatus.WAITING_CONFIRMATION, OrderStatus.CONFIRMED]:
             raise HTTPException(400, 'Cannot cancel at this stage')
-
+    
     if user['role'] == 'restaurant':
         if order.restaurant_id != user['user_id']:
             raise HTTPException(403, 'Permission denied')
-        allowed = [OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.READY, OrderStatus.IN_DELIVERY, OrderStatus.DELIVERED, OrderStatus.REJECTED]
+        allowed = [OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.READY, 
+                   OrderStatus.IN_DELIVERY, OrderStatus.DELIVERED, OrderStatus.REJECTED]
         if new_status not in allowed:
-            raise HTTPException(403, 'Action not allowed for restaurant')
-
-    # apply new status
+            raise HTTPException(403, 'Action not allowed')
+    
+    # Apply new status
+    old_status = order.status
     order.status = new_status
     order.updated_at = datetime.utcnow()
     
-    # --- LOGIC DRONE ---
+    # DRONE ASSIGNMENT LOGIC
     if new_status == OrderStatus.READY and not order.drone_id:
         drone = find_suitable_drone(
-            db, 
-            order.total_weight, 
+            db,
+            order.total_weight,
             order.distance_km or 5,
-            order.restaurant_lat or 10.762, 
+            order.restaurant_lat or 10.762,
             order.restaurant_lng or 106.660
         )
+        
         if drone:
+            # Assign drone
             order.drone_id = drone.id
             drone.status = DroneStatus.IN_USE
-            drone.current_lat = order.restaurant_lat # Drone bay đến quán
+            drone.current_lat = order.restaurant_lat
             drone.current_lng = order.restaurant_lng
-            order.status = OrderStatus.IN_DELIVERY # Auto switch status
             
-            # Trừ pin (giả lập 1km = 1% pin)
+            # Auto-switch to IN_DELIVERY
+            order.status = OrderStatus.IN_DELIVERY
+            
+            # Simulate battery drain (1km = 1% battery)
             dist = order.distance_km or 5
             drone.battery_level = max(0, drone.battery_level - dist)
-
+            
+            print(f"✅ Drone #{drone.id} assigned to order #{order_id}")
+            
+            # Start tracking
+            await start_drone_tracking(order_id)
+    
+    # DRONE RELEASE LOGIC
     if new_status == OrderStatus.DELIVERED and order.drone_id:
         drone = db.query(Drone).filter(Drone.id == order.drone_id).first()
         if drone:
             drone.status = DroneStatus.IDLE
-            drone.current_lat = order.delivery_lat # Drone ở vị trí khách
+            drone.current_lat = order.delivery_lat
             drone.current_lng = order.delivery_lng
-            
-    # Write history entries for this status transition
-    try:
-        if new_status == OrderStatus.READY:
-            # record READY
-            h_ready = OrderStatusHistory(
-                order_id=order.id,
-                status=OrderStatus.READY.value,
-                changed_by=user['user_id'],
-                role=user['role'],
-                note='Marked ready',
-                changed_at=datetime.utcnow()
-            )
-            db.add(h_ready)
-            db.commit()
-
-            # if auto-assigned a drone and the status auto-switched to IN_DELIVERY, add IN_DELIVERY
-            if order.status == OrderStatus.IN_DELIVERY:
-                note = f'Drone assigned: #{order.drone_id}' if order.drone_id else 'Auto switched to in_delivery'
-                h_in = OrderStatusHistory(
-                    order_id=order.id,
-                    status=OrderStatus.IN_DELIVERY.value,
-                    changed_by=user['user_id'],
-                    role=user['role'],
-                    note=note,
-                    changed_at=datetime.utcnow()
-                )
-                db.add(h_in)
-                db.commit()
-        else:
-            h = OrderStatusHistory(
-                order_id=order.id,
-                status=order.status.value,
-                changed_by=user['user_id'],
-                role=user['role'],
-                note='Status updated',
-                changed_at=datetime.utcnow()
-            )
-            db.add(h)
-            db.commit()
-    except Exception as e:
-        print('Warning: could not append update history:', e)
-
+            print(f"✅ Drone #{drone.id} released from order #{order_id}")
+    
     db.commit()
+    
+    # Add history
+    if new_status == OrderStatus.READY and order.status == OrderStatus.IN_DELIVERY:
+        # Two entries: READY then IN_DELIVERY
+        add_order_history(db, order.id, OrderStatus.READY.value,
+                        user['user_id'], user['role'], 'Marked ready')
+        add_order_history(db, order.id, OrderStatus.IN_DELIVERY.value,
+                        user['user_id'], user['role'], 
+                        f'Drone #{order.drone_id} assigned' if order.drone_id else 'Auto IN_DELIVERY')
+    else:
+        add_order_history(db, order.id, order.status.value,
+                        user['user_id'], user['role'], 'Status updated')
+    
     db.refresh(order)
     
+    # Build response
     items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+    history = db.query(OrderStatusHistory).filter(OrderStatusHistory.order_id == order.id).order_by(OrderStatusHistory.changed_at).all()
+    
     res = OrderResponse.from_orm(order)
     res.items = [OrderItemResponse.from_orm(item) for item in items]
+    res.history = [OrderStatusHistoryResponse.from_orm(h) for h in history]
+    
+    print(f"✅ Order #{order_id}: {old_status} → {order.status}")
     return res
 
-# Drones CRUD
+# ==========================================
+# ROUTES - DRONE MANAGEMENT
+# ==========================================
 @app.get("/drones", response_model=List[DroneResponse])
 async def list_drones(db: Session = Depends(get_db)):
+    """List all drones"""
     return db.query(Drone).all()
 
 @app.post("/drones", response_model=DroneResponse)
-async def create_drone(drone: DroneCreate, db: Session = Depends(get_db)):
-    db_drone = Drone(**drone.dict(), current_lat=10.762622, current_lng=106.660172)
+async def create_drone(
+    drone: DroneCreate, 
+    db: Session = Depends(get_db)
+):
+    """Create new drone"""
+    db_drone = Drone(
+        **drone.dict(), 
+        current_lat=10.762622, 
+        current_lng=106.660172
+    )
     db.add(db_drone)
     db.commit()
     db.refresh(db_drone)
+    print(f"✅ Drone created: {db_drone.name}")
     return db_drone
 
 @app.post("/drones/{drone_id}/charge")
 async def charge_drone(drone_id: int, db: Session = Depends(get_db)):
+    """Charge drone battery to 100%"""
     drone = db.query(Drone).filter(Drone.id == drone_id).first()
-    if not drone: raise HTTPException(404, "Drone not found")
+    if not drone:
+        raise HTTPException(404, "Drone not found")
+    
     drone.battery_level = 100.0
     drone.status = DroneStatus.IDLE
     db.commit()
-    return {"message": "Charged"}
+    
+    print(f"⚡ Drone #{drone_id} charged to 100%")
+    return {"message": "Drone charged", "battery_level": 100.0}
 
+@app.put("/drones/{drone_id}")
+async def update_drone(
+    drone_id: int,
+    status: Optional[DroneStatus] = None,
+    db: Session = Depends(get_db)
+):
+    """Update drone status"""
+    drone = db.query(Drone).filter(Drone.id == drone_id).first()
+    if not drone:
+        raise HTTPException(404, "Drone not found")
+    
+    if status:
+        drone.status = status
+    
+    db.commit()
+    db.refresh(drone)
+    return drone
 
+# ==========================================
+# MAIN
+# ==========================================
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)

@@ -14,6 +14,9 @@ import OrdersPage from './pages/OrdersPage';
 import AdminDashboard from './pages/AdminDashboard';
 import RestaurantDashboard from './pages/RestaurantDashboard';
 import HomePage from './pages/HomePage';
+import TrackingPage from './pages/TrackingPage';
+
+
 // ==========================================
 // NAVBAR COMPONENT
 // ==========================================
@@ -322,6 +325,7 @@ function App() {
           <Route path="/orders" element={<OrdersPage />} />
           <Route path="/admin" element={<AdminDashboard />} />
           <Route path="/restaurant-dashboard" element={<RestaurantDashboard />} />
+          <Route path="/track/:orderId" element={<TrackingPage />} />
         </Routes>
       </main>
 

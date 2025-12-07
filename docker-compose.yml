@@ -62,7 +62,7 @@ services:
     ports:
       - "8002:8000"
     volumes:
-      - product_images:/app/static/images
+    - ./product_service/static/images:/app/static/images
     networks:
       - drone_network
     depends_on:
@@ -121,7 +121,20 @@ services:
       - payment_service
     networks:
       - drone_network
-
+  tracking_service:
+      build: ./tracking_service
+      container_name: tracking_service
+      environment:
+        - DATABASE_URL=mssql+pyodbc://sa:Khangle123456@shared_db:1433/TrackingDB?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
+        - USER_SERVICE_URL=http://user_service:8000
+        - ORDER_SERVICE_URL=http://order_service:8000
+      ports:
+        - "8005:8000"
+      networks:
+        - drone_network
+      depends_on:
+        shared_db:
+          condition: service_healthy
   # ==========================================
   # FRONTEND (ReactJS)
   # ==========================================
@@ -147,4 +160,7 @@ networks:
 
 volumes:
   mssql_data:
-  product_images:
+
+
+
+ 
